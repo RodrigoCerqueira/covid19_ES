@@ -1,0 +1,1727 @@
+---
+title: "Modelagem Covid19 - ES (MIP 2015)"
+author: "Rodrigo Barbosa de Cerqueira, Luiz Carlos de Santana Ribeiro, Gervásio Ferreira dos Santos, José Firmino de Sousa Filho"
+date: '24-07-2023'
+output:
+  html_document:
+    include:
+      before_body: logo.html
+---
+
+# Introdução
+
+Este documento compreende os algoritmos utilizados na modelagem de impactos econômicos da pandemia de Covid-19 no Estado do Espírito Santo, como produto da Etapa 1 do Projeto Impactos Econômicos da Covid-19 sobre a Economia do Estado do Espírito Santo. A metodologia aqui empregada segue Santos, Ribeiro e Cerqueira (2020)[^1] com pequenos ajustes, que serão explicitados ao longo deste documento.
+
+[^1]: SANTOS, G. F. ; RIBEIRO, L. C. S. ; CERQUEIRA, R. B. . The informal sector and Covid-19 economic impacts: the case of Bahia, Brazil. Regional Science Policy and Practice, v. 12, p. 1273-1285, 2020.
+
+As bases de dados utilizados neste este trabalho foram: Matriz de Insumo-Produto (MIP) do Espírito Santo, ano base 2015, Tabelas de Recursos e Usos (TRU) do Espírito Santo, ano base 2015, Pesquisa Nacional por Amostra de Domicílios Contínua (PNADC), Novo Cadastro Geral de Empregados e Desempregados (Novo Caged), Índice de Isolamento Social[^2], Pesquisa de Orçamentos Familiares (POF) 2008/2009 e dados do Auxílio Emergencial, fornecidos pelo Ministério da Cidadania.
+
+[^2]: Para mais informações acessar <https://public.tableau.com/app/profile/inloco.tableau/viz/MKTScoredeisolamentosocial/VisoGeral>
+
+Os resultados foram divididos em quatro cenários básicos, sendo Cenário 1 (C1): Impactos da retirada de 100% dos trabalhadores informais; Cenário 2 (C2): C1 + incorporação do pagamento do auxílio emergencial (política compensatória do Governo Federal), Cenário 3 (C3): Impactos da retirada dos trabalhadores informais com base no índice de Isolamento Social e Cenário 4 (C4): C3 + incorporação do pagamento do auxílio emergencial (política compensatória do Governo Federal).
+
+Este documento está dividido em X partes, além desta introdução, onde serão apresentados os códigos utilizados, bem como comentários explicativos, e, em alguns casos, as saídas em tabelas e/ou gráficos quando necessário.
+
+## Pacotes necessários
+
+Todo o script foi desenvolvido em linguagem R, seguindo a filosofia *tidyverse*[^3], desenvolvida pela equipe da [R Studio](www.rstudio.com).
+
+[^3]: <https://www.tidyverse.org/>
+
+Os principais pacotes utilizados são apresentados a seguir:
+
+```{r setup, include=TRUE, message=FALSE, warning=FALSE}
+# Preparacao --------------------------------------------------------------
+
+options(scipen = 99, digits = 6) # evitar exibir saidas em notacao cientifica
+
+# Carregando pacotes necessarios ------------------------------------------
+
+library(dplyr)  #pacote de manipulacao de dados
+library(readxl) #pacote necessário para o carregamento de arquivos do tipo .xslx
+library(PNADcIBGE) #pacote para carregar os dados da PNAD Contínua - IBGE
+library(survey) #pacote para manipular os dados da PNADC - Amostras complexas
+library(srvyr) #pacote para manipular os dados da PNADC - Amostras complexas (sintaxe dplyr)
+
+```
+
+## Carregamento dos dados
+
+O código desenvolvido buscou realizar o mínimo de intervenções possível nos arquivos de dados. Deste modo, os dados são coletados diretamente dos arquivos de origem, majoritariamente armazenados em formato **.xlsx**, conforme disponibilizados pela equipe do Instituto Jones dos Santos Neves (IJSN).
+
+Foram utilizados os dados de Consumo Intermediário (CI) a preços básicos, Valor Bruto de Produção (VBP), Valor Adicionado (VA) e os vetores de demanda final (exportações, formação bruta de capital fixo, variação de estoques, consumo das famílias e das Instituições Sem fins lucrativos à serviço das famílias e consumo do governo) das matrizes de insumo-produto do ES, além dos dados de ocupação e remuneração setoriais, das Tabelas de Recursos e Usos e do consumo por faixas de renda, conforme a POF 2008/2009.
+
+Os códigos a seguir compreendem o carregamento dos dados citados anteriormente. Recomenda-se que todos os arquivos necessários estejam dentro do mesmo diretório de trabalho deste script. O caminho pode ser especificado no comando a seguir:
+
+```{r echo = TRUE}
+#setwd() #estabelecendo o diretório de trabalho
+
+#getwd() #consultando diretório escolhido
+```
+
+> Após estabelecer o diretório de trabalho os parâmetros para carregamento dos dados são especificados. Neste primeiro momento são utilizados os arquivos **State_IO (Reg Planej 35x35)_ajustado.xlsx** e **TRU_35x81.xlsx**, que contém os dados das Matrizes de Insumo-Produto e das Tabelas de Recursos e Usos do Espírito Santo, para 2015.
+
+```{r message=FALSE, warning=FALSE}
+# Carregamento dos dados --------------------------------------------------
+
+setores <- readxl::read_xlsx(path = "MIP_35x35.xlsx",
+                             sheet = 4,
+                             range = "D4:AL4",
+                             col_names = FALSE,
+                             col_types = "text") #relacao de setores do modelo
+
+setores <- gsub("[\r]", "-", setores) #ajustando a grafia dos setores.
+
+CI_pb <- readxl::read_xlsx(path = "State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                           sheet = 1,
+                           range = "C10:AK90",
+                           col_names = FALSE,
+                           col_types = "numeric") %>% 
+  data.matrix() #tabela de CI a precos basicos
+
+VBP <- read_xlsx(path = "State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                 sheet = 1,
+                 range = "C109:AK109",
+                 col_names = FALSE,
+                 col_types = "numeric") %>% 
+  as.vector() # VBP dos setores
+
+MS <- read_xlsx(path = "State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                sheet = 2,
+                range = "C10:CE44",
+                col_names = FALSE,
+                col_types = "numeric") %>% 
+  data.matrix() # matriz de Market-Share
+
+
+VAB <- read_xlsx(path ="State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                 sheet = 1,
+                 range = "C105:AK105",
+                 col_names = FALSE,
+                 col_types = "numeric") %>% 
+  as.vector() #Inserindo os dados de VAB oriundos da TRU
+
+remuneracoes <- read_xlsx(path = "State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                          sheet = 1,
+                          range = "C106:AK106",
+                          col_names = FALSE,
+                          col_types = "numeric") %>% 
+  as.vector() #vetor de remunerações da TRU
+
+ocupacoes_totais <- read_xlsx(path = "State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                              sheet = 1,
+                              range = "C110:AK110",
+                              col_names = FALSE,
+                              col_types = "numeric") %>% 
+  as.vector() #vetor de ocupações da TRU
+
+
+e_ex <- read_xlsx(path = "State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                  sheet = 1,
+                  range = "AM10:AM90",
+                  col_names = FALSE,
+                  col_types = "numeric") %>% 
+  as.matrix() # exportações para o exterior
+
+
+
+e_rb <- read_xlsx(path = "State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                  sheet = 1,
+                  range = "AN10:AN90",
+                  col_names = FALSE,
+                  col_types = "numeric") %>% 
+  as.matrix() # exportações para o Brasil
+
+g <- read_xlsx(path = "State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                  sheet = 1,
+                  range = "AO10:AO90",
+                  col_names = FALSE,
+                  col_types = "numeric") %>% 
+  as.matrix() #gastos do governo
+
+c <- read_xlsx(path = "State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                  sheet = 1,
+                  range = "AQ10:AQ90",
+                  col_names = FALSE,
+                  col_types = "numeric") %>% 
+  as.matrix() #consumo das famílias
+  
+c_ISLF <- read_xlsx(path = "State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                    sheet = 1,
+                    range = "AP10:AP90",
+                    col_names = FALSE,
+                    col_types = "numeric") %>% 
+  as.matrix() # Consumo das ISFLSF
+  
+  
+fbcf <-read_xlsx(path = "State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                  sheet = 1,
+                  range = "AR10:AR90",
+                  col_names = FALSE,
+                  col_types = "numeric") %>% 
+  as.matrix() # formação bruta de capital fixo
+
+  
+estoque <- read_xlsx(path = "State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                  sheet = 1,
+                  range = "AS10:AS90",
+                  col_names = FALSE,
+                  col_types = "numeric") %>% 
+  as.matrix() #variação de estoques
+  
+
+df <- read_xlsx(path = "State_IO (Reg Planej 35x35)_ajustado.xlsx",
+                  sheet = 1,
+                  range = "AT10:AT90",
+                  col_names = FALSE,
+                  col_types = "numeric") %>% 
+  as.matrix() #Demanda final
+
+```
+
+## Transformação *setor x setor*
+
+Como parte dos dados da MIP do ES para 2015 é disponibilizada no formato 81 produtos x 35 setores, foi necessário realizar a transformação de alguns vetores e matrizes para o o formato 35 setores. O procedimento padrão compreende a pré-multiplicação dos vetores e/ou matrizes pela matriz de Market-Share (MS)
+
+> NOTA: no R, a multiplicação de matrizes e/ou vetores utiliza o operador %\*%
+
+```{r message=FALSE, warning=FALSE}
+# ajustando as dimensões dos vetores para 35 setores
+
+e_ex <- MS %*% e_ex
+e_rb <- MS %*% e_rb
+g <- MS %*% g
+c <- MS %*% c
+c_ISLF <- MS %*% c_ISLF
+fbcf <- MS %*% fbcf
+estoque <- MS %*% estoque
+df <- MS %*% df
+
+# verificando as dimensões da matriz de consumo intermediário - setor x setor
+
+dim(CI_pb)
+CI_sxs <- MS %*% CI_pb
+dim(CI_sxs) #conferindo as dimensoes
+
+```
+
+A saída acima comprova que o novo objeto **CI_sxs** (Consumo Intermediário - setor x setor) possui as dimensões necessárias (35 setores x 35 setores).
+
+## Tradutores
+
+Ao utilizar diversas base de dados de origens diferentes, faz-se necessária a compatibilização e agregação para que os resultados reflitam as agregações setoriais utilizadas pela MIP do ES. Os tradutores utilizados são carregados abaixo.
+
+> Os tradutores utilizados neste trabalho foram os arquivos **CNAE - Produto - Atividade.xlsx**, que compreende as correspondências entre os produtos (128) do Sistema de Contas Nacionais, os produtos (81) das Tabelas de Recursos e Usos do Espírito Santo e as atividades (68) do Sistema de Contas Nacionais e as atividades (35) das TRU do ES. O segundo tradutor (arquivo **CNAE-DOM_X\_CNAE_2-0.xls**) utilizado apresenta as correspondências entre a CNAE Domiciliar, utilizada pela PNADC, e a CNAE 2.0, utilizada pelos Sistemas de Contas Nacional e Regional.
+
+```{r message=FALSE, warning=FALSE}
+# Carregando os tradutores e outros arquivos acessórios
+
+#tradutor CNAE - SCN
+trad_cnae_scn <- read_xlsx(path = "CNAE - Produto - Atividade_ajuste.xlsx",
+                           sheet = 2,
+                           range = "A3:J2460",
+                           col_names = TRUE,
+                           col_types = "text") %>% 
+  filter(!is.na(SUBCLASSE)) %>% 
+  mutate_if(is.character, 
+            stringr::str_replace_all, 
+            pattern = "[-/]", 
+            replacement = "") %>% 
+  mutate(DIVISÃO = substr(SUBCLASSE, 1, 2),
+         GRUPO = substr(SUBCLASSE, 1, 3),
+         CLASSE = substr(SUBCLASSE, 1, 4),
+         SUBCLASSE = substr(SUBCLASSE, 1, 5)) %>% 
+  distinct(SUBCLASSE, .keep_all = TRUE)
+
+
+#tradutor SCN - TRU ES
+trad_scn_ES <- read_xlsx(path = "CNAE - Produto - Atividade_ajuste.xlsx",
+                             sheet = 1,
+                             range = "A2:H130",
+                             col_names = TRUE,
+                             col_types = "text") 
+
+#ajustando nomes das variáveis
+names(trad_scn_ES) <- c("cod_scn128", 
+                        "scn128", 
+                        "cod_ES81", 
+                        "ES81", 
+                        "cod_scn68", 
+                        "scn68", 
+                        "cod_ES35", 
+                        "ES35")
+
+
+#tradutor CNAE Domiciliar - CNAE 2.0
+trad_cnaedom_cnae <- readxl::read_xls(path = "CNAE-DOM_X_CNAE_2-0.xls") %>% 
+  mutate_if(is.character, 
+            stringr::str_replace_all, 
+            pattern = "[.-]", 
+            replacement = "") %>% #retirando os "." e "-" do codigo cnae 
+  bind_rows(list(CNAE_DOM = c("01119", "01999", "82099"),
+                 DESC_CNAE_DOM = c("Lavoura não especificada", 
+                                   "Agropecuária", 
+                                   "Outras atividades de serviços prestados principalmente às empresas"),
+                 CNAE = c("01199", 
+                          "01598", 
+                          "82977"),
+                 DES_CNAE = c("Cultivo de plantas de lavoura temporária não especificadas anteriormente",
+                              "Criação de animais não especificados anteriormente", 
+                              "Atividades de serviços prestados principalmente às empresas não especificadas anteriormente")
+  )) 
+
+```
+
+## Cenários
+
+Para a construção dos cenários são consideradas algumas hipóteses, conforme Santos, Ribeiro e Cerqueira (2020)[^4]. São elas:
+
+[^4]: SANTOS, G. F. ; RIBEIRO, L. C. S. ; CERQUEIRA, R. B. . The informal sector and Covid-19 economic impacts: the case of Bahia, Brazil. Regional Science Policy and Practice, v. 12, p. 1273-1285, 2020.
+
+-   Setores essenciais continuam operando normalmente (lado da oferta);
+-   Existência de resiliência para seguimentos fornecedores aos setores de saúde (setores que fornecem insumos aos segmentos de saúde apresentam menor sensibilidade à possíveis impactos);
+-   A renda dos trabalhadores informais é retirada da economia (efeito pelo lado da demanda);
+-   O empregos formais são ajustados pelo Caged, considerando o saldo dos meses de abril, maio, junho e julho de 2020;
+-   Para os dados do auxílio emergencial foram utilizadas as médias dos totais pagos nos meses de abril, maio, junho e julho de 2020;
+-   Exportações são reduzidas em 32,75%, considerando as informações do Instituto Jones dos Santos Neves;
+-   Investimentos (fbcf) são mantidos.
+
+### Setores essenciais
+
+Foram considerados como setores essenciais, aqueles determinados via decreto estadual: 0191 - Agricultura, inclusive o apoio à agricultura e a pós-colheita; 0192 - Pecuária, inclusive o apoio à pecuária; 1000 - Alimentos e bebidas; 3500 - Geração e distribuição de eletricidade e gás, água, esgoto e limpeza urbana; 8400 - Administração Pública; 8691 - Saúde pública e 8692 - Saúde privada.
+
+```{r message=FALSE, warning=FALSE}
+#Identificando setores essenciais da Economia
+
+set_essenciais <- which(stringr::str_detect(setores,                                            "0191|0192|1000|3500|4180|4900|5800|5280|6480|6900|8400|8691|8692"))
+
+set_essenciais
+```
+
+### Resiliência setorial
+
+O indicador de resiliência leva em consideração a oferta de insumos dos demais seguimentos aos setores de Saúde:
+
+```{r message=FALSE, warning=FALSE}
+## Encontrando os setores de saúde ----------------------------------------
+
+which(stringr::str_detect(setores, "Saúde"))
+
+## Calculando quanto da oferta setorial vai para os setores de saúde ------
+
+ofertasetorial_saude <- apply(CI_sxs[,31:32], 2, sum) / VBP
+
+## normalizando os resultados
+ofertasetorial_saude_norm <- ofertasetorial_saude * 1 / sum(ofertasetorial_saude[,31:32])
+
+names(ofertasetorial_saude_norm) <- setores
+
+ofertasetorial_saude_norm <- ofertasetorial_saude_norm %>% 
+  as.data.frame %>% 
+  tidyr::pivot_longer(names_to = "setor",
+                      values_to = "valor",
+                      cols = everything()) %>% 
+  tidyr::separate(setor,
+                  c("cod", 
+                    "desc"),
+                  sep = "-")
+
+ofertasetorial_saude_norm[31:32,3] <- 1 #os setores de saúde apresentam resiliência = 1, na normalização
+```
+
+A relação do indicador de resiliência para cada um dos setores pode ser vista a seguir:
+
+```{r warning=FALSE, message=FALSE}
+library(knitr)
+library(kableExtra)
+library(formattable)
+
+#indicador setorial de resiliência
+
+ofertasetorial_saude_norm %>% 
+  rename(`Código do setor` = cod,
+         Setor = desc,
+         Indicador = valor) %>% 
+  kbl(format.args = list(decimal.mark = ",", big.mark = "."),
+      digits = c(0,0,3)) %>% 
+  kable_styling()
+  
+```
+
+### Mercado de trabalho formal
+
+Os impactos negativos da pandemia atigiram não apenas os trabalhadores informais. Uma parte considerável dos postos de trabalho formais foi destruída. Neste sentido, a modelagem inclui a movimentação no mercado de trabalho formal, nos 4 primeiros meses, os mais críticos, do *lockdown* adotado pelos governos locais.
+
+Os códigos a seguir realizam a importação dos microdados do Novo Caged e as manipulações para obtenção dos resultados setoriais.
+
+```{r warning=FALSE, message=FALSE}
+# Carregando microdados caged
+
+#pacotes necessários
+library(devtools)
+library(archive)
+library(data.table)
+
+# criando arquivos temporários
+arquivo_temp <- tempfile() ; diretorio_temp <- tempdir()
+
+# endereço do FTP do repositório do MTPS dos dados do Novo Caged
+microdados_novocaged <- "ftp://ftp.mtps.gov.br/pdet/microdados/NOVO%20CAGED/"
+
+# selecionando os bancos utilizados
+caged042020DP <- paste0(microdados_novocaged, "2020/202004", "/CAGEDMOV202004", ".7z")
+caged042020FP <- paste0(microdados_novocaged, "2020/202004", "/CAGEDFOR202004", ".7z")
+caged042020EXC <- paste0(microdados_novocaged, "2020/202004", "/CAGEDEXC202004", ".7z")
+caged052020DP <- paste0(microdados_novocaged, "2020/202005", "/CAGEDMOV202005", ".7z")
+caged052020FP <- paste0(microdados_novocaged, "2020/202005", "/CAGEDFOR202005", ".7z")
+caged052020EXC <- paste0(microdados_novocaged, "2020/202005", "/CAGEDEXC202005", ".7z")
+caged062020DP <- paste0(microdados_novocaged, "2020/202006", "/CAGEDMOV202006", ".7z")
+caged062020FP <- paste0(microdados_novocaged, "2020/202006", "/CAGEDFOR202006", ".7z")
+caged062020EXC <- paste0(microdados_novocaged, "2020/202006", "/CAGEDEXC202006", ".7z")
+caged072020DP <- paste0(microdados_novocaged, "2020/202007", "/CAGEDMOV202007", ".7z")
+caged072020FP <- paste0(microdados_novocaged, "2020/202007", "/CAGEDFOR202007", ".7z")
+caged072020EXC <- paste0(microdados_novocaged, "2020/202007", "/CAGEDEXC202007", ".7z")
+
+# download dos arquivos e descompactação
+#declaração dentro do prazo e fora do prazo
+
+download.file(as.character(caged042020DP), arquivo_temp, mode = "wb", method = "libcurl") # Caged DP
+caged042020DP <- read.csv2(archive::archive_read(arquivo_temp), encoding = "UTF-8") %>% 
+  filter(uf == 32)
+
+download.file(as.character(caged042020FP), arquivo_temp, mode = "wb", method = "libcurl") # Caged FP
+caged042020FP <- read.csv2(archive::archive_read(arquivo_temp), encoding = "UTF-8") %>% 
+  filter(uf == 32)
+
+download.file(as.character(caged052020DP), arquivo_temp, mode = "wb", method = "libcurl") # Caged DP
+caged052020DP <- read.csv2(archive::archive_read(arquivo_temp), encoding = "UTF-8") %>% 
+  filter(uf == 32)
+
+download.file(as.character(caged052020FP), arquivo_temp, mode = "wb", method = "libcurl") # Caged FP
+caged052020FP <- read.csv2(archive::archive_read(arquivo_temp), encoding = "UTF-8") %>% 
+  filter(uf == 32)
+
+download.file(as.character(caged062020DP), arquivo_temp, mode = "wb", method = "libcurl") # Caged DP
+caged062020DP <- read.csv2(archive::archive_read(arquivo_temp), encoding = "UTF-8") %>% 
+  filter(uf == 32)
+
+download.file(as.character(caged062020FP), arquivo_temp, mode = "wb", method = "libcurl") # Caged FP
+caged062020FP <- read.csv2(archive::archive_read(arquivo_temp), encoding = "UTF-8") %>% 
+  filter(uf == 32)
+
+download.file(as.character(caged072020DP), arquivo_temp, mode = "wb", method = "libcurl") # Caged FP
+caged072020DP <- read.csv2(archive::archive_read(arquivo_temp), encoding = "UTF-8") %>% 
+  filter(uf == 32)
+
+download.file(as.character(caged072020FP), arquivo_temp, mode = "wb", method = "libcurl") # Caged FP
+caged062020FP <- read.csv2(archive::archive_read(arquivo_temp), encoding = "UTF-8") %>% 
+  filter(uf == 32)
+
+#Declaração Exclusões
+download.file(as.character(caged042020EXC), arquivo_temp, mode = "wb", method = "libcurl") # Caged EXC
+caged042020EXC <- read.csv2(archive::archive_read(arquivo_temp), encoding = "UTF-8") %>% 
+  filter(uf == 32)
+
+download.file(as.character(caged052020EXC), arquivo_temp, mode = "wb", method = "libcurl") # Caged EXC
+caged052020EXC <- read.csv2(archive::archive_read(arquivo_temp), encoding = "UTF-8") %>% 
+  filter(uf == 32)
+
+download.file(as.character(caged062020EXC), arquivo_temp, mode = "wb", method = "libcurl") # Caged EXC
+caged062020EXC <- read.csv2(archive::archive_read(arquivo_temp), encoding = "UTF-8") %>% 
+  filter(uf == 32)
+
+download.file(as.character(caged072020EXC), arquivo_temp, mode = "wb", method = "libcurl") # Caged EXC
+caged072020EXC <- read.csv2(archive::archive_read(arquivo_temp), encoding = "UTF-8") %>% 
+  filter(uf == 32)
+
+```
+
+Para um melhor ajuste dos dados do Caged são utilizadas as bases de declaração dentro do prazo, declaração fora do prazo e exclusão.
+
+> NOTA: para números ainda mais fidedignos sobre as demissões ocorridas no período, recomenda-se a atualização da série completa do Novo Caged até o corrente mês de 2022.
+
+```{r message=FALSE, warning= FALSE}
+
+caged_es <- do.call("rbind",
+                    list(caged042020DP,
+                         caged042020FP,
+                         caged052020DP,
+                         caged052020FP,
+                         caged062020DP,
+                         caged062020FP,
+                         caged072020DP,
+                         caged072020FP)) %>% 
+  select(-tipomovimentação) %>% 
+  mutate(across(everything(), as.integer),
+         subclasse = as.character(subclasse),
+         seção = as.character(seção)) #agegando os dados de declaração dentro e fora do prazo
+
+
+caged_es_EXC <- do.call("rbind",
+                    list(caged042020EXC,
+                         caged052020EXC,
+                         caged062020EXC,
+                         caged072020EXC)) %>% 
+  select(-tipomovimentação, -competênciaexc,-indicadordeexclusão) %>% 
+  mutate(subclasse = as.character(subclasse),
+         seção = as.character(seção)) # agregando os dados de exclusão
+
+
+caged_es <- fsetdiff(as.data.table(caged_es), as.data.table(caged_es_EXC), all=TRUE) #retirando a diferença entre as bases 
+
+caged_es <- caged_es %>% 
+  mutate(sub = ifelse(nchar(subclasse) == 6, paste0("0", subclasse), subclasse)) %>% 
+  mutate(sub = substr(sub, 1, 5)) %>% 
+  group_by(sub) %>% 
+  summarise(saldo = sum(saldomovimentação)) 
+  
+
+caged_scn <- left_join(caged_es, trad_cnae_scn,
+                       by = c("sub" = "SUBCLASSE")) %>% 
+ # distinct(V4013, .keep_all = TRUE)
+  group_by(`Código Atividade 68`) %>% 
+  summarise(saldo = sum(saldo))
+
+caged_scn_es <- left_join(caged_scn, trad_scn_ES,
+                          by = c("Código Atividade 68" = "cod_scn68")) %>% 
+  distinct(`Código Atividade 68`, .keep_all = TRUE) %>% 
+  group_by(cod_ES35) %>% 
+  summarise(saldo = sum(saldo))
+
+ocupacoes_setor <- ocupacoes_totais %>% 
+  tidyr::pivot_longer(names_to = "setor", 
+                      cols = everything(),
+                      values_to = "total") %>% 
+  mutate(setor = substr(setor, 1, 4)) %>% 
+  left_join(y = caged_scn_es,
+            by = c("setor" = "cod_ES35")) %>% 
+  mutate(variacao = ((saldo + total) / total))
+
+```
+
+### Informalidade
+
+A partir dos microdados da PNADC Anual de 2015, primeiras visitas, realizou-se o levamentamento do quantitativo de trabalhadores informais por setor de atividade econômica do Espírito Santo. Este método apresenta uma diferença em relação à Santos, Ribeiro e Cerqueira (2020), que utilizou os dados da RAIS. Esta mudança metodológica deve-se à inconsistências entre os valores encontrados na RAIS e os disponibilizados pela TRU ES 2015.
+
+```{r message=FALSE, warning=FALSE}
+# baixando dados PNADC
+
+vars <- c("UPA", "Estrato", "UF", "VD4009", "V4019", "V4013","V1032", "VD4001", "V4032", "VD4002", "VD4012")
+
+pnadc15.1 <- PNADcIBGE::get_pnadc(year = 2015,
+                                  #quarter = 4,
+                                  interview = 1,
+                                  labels = FALSE,
+                                  design = FALSE,
+                                  vars = vars)
+```
+
+Considerou-se, seguindo recomendação da equipe do Instituto Jones dos Santos Neves, como trabalhador informal, todos os trabalhadores que não contribuem para a previdência social, mais os trabalhadores familiares não remunerados. A partir de então obteu-se o total de trabalhadores informais e a taxa de informalidade para cada um dos 35 setores da matriz do ES.
+
+> Ressalta-se que, por se tratar de uma pesquisa amostral, os resultados encontrados para alguns setores podem apresentar um baixo grau de precisão
+
+```{r message=FALSE, warning=FALSE}
+# calculando número de trabalhadores informais, segundo a PNADC
+
+informais_ES2015 <- pnadc15.1 %>% 
+  filter(UF == 32) %>% 
+  mutate(vinculo = case_when(VD4002=="1" & (VD4009=="01"|VD4009=="03"|VD4009=="05"|VD4009=="07") ~ 0,
+                             VD4002=="1" & (VD4009=="02"|VD4009=="04"|VD4009=="06"|VD4009=="08"|VD4009=="09"|VD4009=="10") & VD4012 == "1" ~ 0,
+                             VD4002=="1" & (VD4009=="02"|VD4009=="04"|VD4009=="06"|VD4009=="08"|VD4009=="09"|VD4009=="10") & VD4012 == "2" ~ 1)) %>% filter(VD4002 == "1")
+
+
+informais_ES2015_pond <- informais_ES2015 %>% 
+  as_survey_design(ids = UPA,
+                   strata = Estrato,
+                   weights = V1032,
+                   nest = TRUE) %>% 
+  group_by(V4013) %>% 
+  summarise(total = survey_total(VD4002 == "1",
+                                 na.rm = TRUE,
+                                 vartype = "cv"),
+            informais = survey_total(vinculo == 1,
+                                     na.rm = TRUE,
+                                     vartype = "cv"),
+            tx_informalidade = informais / total)
+
+
+# informais_ES2015 <- pnadc15.1 %>% 
+#   filter(UF == "Espírito Santo") %>% 
+#   mutate(trab_fam = ifelse(VD4009=="Trabalhador familiar auxiliar",1,0),
+#          empreg_inform = ifelse((VD4001== "Pessoas na força de trabalho" & V4032 == "Não"),1,0),
+#          informais = trab_fam + empreg_inform,
+#          empreg_totais = ifelse(VD4001 == "Pessoas na força de trabalho", 1, 0))
+# 
+# # obtendo os totais de informais por setor
+# informais_ES2015_pond <- informais_ES2015 %>% 
+#   as_survey_design(ids = UPA,
+#                    strata = Estrato,
+#                    weights = V1032,
+#                    nest = TRUE) %>% 
+#   group_by(V4013) %>% 
+#   summarise(total = survey_total(empreg_totais,
+#                                  na.rm = TRUE,
+#                                  vartype = "cv"),
+#             informais = survey_total(informais,
+#                                      na.rm = TRUE,
+#                                      vartype = "cv"),
+#             tx_informalidade = informais / total)
+
+
+#obtendo o número de informais por setor ES35
+informais_ES2015_pond <- left_join(x = informais_ES2015_pond,
+                                   y = trad_cnaedom_cnae,
+                                   by = c("V4013" = "CNAE_DOM")) %>% 
+  distinct(V4013, .keep_all = TRUE)
+
+informais_ES2015_pond <- left_join(x = informais_ES2015_pond,
+                                   y = trad_cnae_scn,
+                                   by = c("CNAE" = "SUBCLASSE")) %>% 
+  distinct(V4013, .keep_all = TRUE)
+
+informais_ES2015_pond <- left_join(x = informais_ES2015_pond,
+                                   y = trad_scn_ES,
+                                   by = c("Código Atividade 68" = "cod_scn68")) %>% 
+  distinct(V4013, .keep_all = TRUE)
+
+#calculando a taxa de informalidade
+informais_ES2015_TRU <- informais_ES2015_pond %>% 
+  group_by(cod_ES35, ES35) %>% 
+  summarise(total = sum(total),
+            informais = sum(informais),
+            tx_informalidade = informais/total)
+
+
+# Massa salarial informais ------------------------------------------------
+
+names(remuneracoes) <- setores
+
+remuneracoes <- remuneracoes %>% 
+  as.data.frame %>% 
+  tidyr::pivot_longer(names_to = "setor",
+                      values_to = "valor",
+                      cols = everything()) %>% 
+  tidyr::separate(setor,
+                  c("cod", "desc"),
+                  sep = "-")
+
+remuneracoes_infor <- full_join(x = remuneracoes,
+                                 y = informais_ES2015_TRU,
+                                 by = c("cod" = "cod_ES35"))
+
+remuneracoes_infor$tx_informalidade[is.na(remuneracoes_infor$tx_informalidade)] <- 0 #imputando valores zerados a setores sem trabalhadores informais
+
+#calculando a remuneração dos informais
+remuneracoes_infor <- remuneracoes_infor %>% 
+  mutate(remu_informais = valor * tx_informalidade)
+
+```
+
+Os números retirados da PNAD Contínua Anual, primeiras visitas, para 2015 mostram a distribuição dos trabalhadores por nível de informalidade por setor, conforme a tabela a seguir.
+
+```{r message=FALSE, warning=FALSE}
+library(knitr)
+library(kableExtra)
+library(formattable)
+
+informais_ES2015_TRU %>% 
+  drop_na() %>% 
+  #scales::percent(tx_informalidade) %>% 
+  rename(`Código do setor` = cod_ES35, 
+         Setor = ES35,
+         `Total de trabalhadores` = total,
+         `Nº de trabalhadores informais` = informais,
+         `Taxa de informalidade` = tx_informalidade) %>% 
+  kbl(format.args = list(decimal.mark = ',', big.mark = "."),
+      digits = c(0,0,0,0,2)) %>% 
+  kable_styling()
+  
+```
+
+### Metodologia dos impactos
+
+Na definição de Santos, Ribeiro e Cerqueira (2020), os desequilíbrios no sistema produtivo, com a adoção de lockdown e outras políticas de restrição de circulação de pessoas, causam a redução, pelo lado da oferta, do fator de produção trabalho. Desta forma, há a necessidade da redefinição de uma nova matriz de coeficientes técnicos e novo equilíbrio do sistema.
+
+Este novo sistema é obtido por meio da matriz de Ghosh[^5].
+
+[^5]: Ver GHOSH, Ambica. 1958. "Input-Output Approach to an Allocation System," Economica, 25, 58--64.
+
+```{r message=FALSE, warning=FALSE}
+## Matriz de Ghosh --------------------------------------------------------
+
+F <- diag(1/VBP) %*% CI_sxs
+
+dim(F)
+
+G <- solve(diag(nrow = 35) - F) #Calculando a Matrix inversa de Ghosh
+
+dim(G)
+```
+
+# Cenário 1 - Sem política compensatória
+
+Para o Cenário 1, a nova massa de rendimentos (restrita) da economia é calculada com a retirada de 100% dos trabalhadores informais e a retirada dos trabalhadores formais, considerando o saldo (admissões - desligamentos) do Novo Caged, para os meses de abril, maio, junho e julho.
+
+```{r message=FALSE, warning=FALSE}
+
+# Salario VA restrito -----------------------------------------------------
+
+ocupacoes_setor[is.na(ocupacoes_setor)] <- 1
+
+renda_retirada_caged <- left_join(remuneracoes, ocupacoes_setor,
+                                  by = c("cod" = "setor")) %>% 
+  mutate(renda_caged = valor * variacao,
+         renda_retirada = valor - renda_caged)
+
+VAB <- VBP - apply(CI_sxs, 2, sum)
+
+renda_restrita <- remuneracoes_infor %>% 
+  select(cod, remu_informais) %>% 
+  left_join(renda_retirada_caged,
+            by = "cod") %>% 
+  mutate_if(is.numeric, tidyr::replace_na, replace = 0) %>% 
+  mutate(renda_restrita = remu_informais + renda_retirada, 
+         renda_restante = valor - renda_restrita) %>% 
+  select(cod, renda_restrita, renda_restante)
+
+
+coef_retirada = sum(renda_restrita$renda_restrita, na.rm = T) / sum(remuneracoes$valor)
+
+renda_apos_resiliencia <- renda_restrita %>% 
+  drop_na() %>% 
+  mutate(renda_apos_resiliencia = renda_restante * (1 - (ofertasetorial_saude_norm$valor * coef_retirada)),
+         salario_c_resiliencia = renda_restrita + (renda_restante - renda_apos_resiliencia))
+```
+
+O cenário 1 hipotético realiza a simulação dos impactos na ausência de intervenção governamental por meio das políticas compensatórias de renda, o auxílio emergencial. Neste cenário o impacto é sentido pelos setores de forma completa, sem compensações na demanda final.
+
+É calculado um novo vetor de Valor Adicionado, reduzindo da massa salarial, os valores restritos (retirados) da economia, com a demissão de parte dos formais e exclusão de parte dos informais do mercado de trabalho.
+
+```{r message=FALSE, warning=FALSE}
+
+VAB <- VBP - apply(CI_sxs, 2, sum)
+
+names(VAB) <- setores
+
+# calculando o VA restrito
+VA_restrito <- VAB %>% 
+  as.data.frame %>% 
+  tidyr::pivot_longer(names_to = "setor",
+                      values_to = "vab",
+                      cols = everything()) %>% 
+  tidyr::separate(setor,
+                  c("cod", "desc"),
+                  sep = "-") %>% 
+  mutate(vab_restrito = vab - renda_apos_resiliencia$salario_c_resiliencia,
+         percente_red = (vab - vab_restrito) / vab)
+
+```
+
+A partir da redução no VA, é calculado novo VBP, com a restrição de oferta dos trabalhadores excluídos, por meio da matriz de Ghosh, calculada anteriormente. Da razão entre o novo VBP (restrito) e o VBP original obtem-se um fator (Fn) de restrição de emprego (formal e informal) das atividades econômicas. É por meio deste fator que as novas matrizes Z, A e L são calculadas, juntamente com os vetores de demanda final.
+
+```{r message=FALSE, warning=FALSE}
+
+VBP_restrito <- t(VA_restrito$vab_restrito) %*% G
+
+Fn <- VBP_restrito / VBP
+
+
+Fn[,set_essenciais] <- 1 #setores essenciais funcionando 100%
+
+#Fn[,23] <- 1
+
+## Calculando nova matriz Z ------------------------------------------------
+
+Z_restrita <- data.frame(matrix(0, nrow = 35, ncol = 35))
+
+for(j in 1:length(Fn)){
+  for(i in 1:length(Fn)){
+    a = CI_sxs
+    Z_restrita[i,j] <- ifelse(Fn[i] <= Fn[j], (a[i,j] * Fn[i]), (a[i,j] * Fn[j])) 
+  }
+}
+
+
+A_restrita <- as.matrix(Z_restrita) %*% diag(1/VBP)
+
+A_restrita <- diag(1/VBP) %*% as.matrix(Z_restrita)
+
+L = solve((diag(1, 35) - A_restrita))
+
+# Redução da demanda final ------------------------------------------------
+
+g_restrito <- NULL
+
+for(i in 1:length(Fn)){
+    g_restrito[i] <- ifelse(Fn[i] <= 1, (g[i] * Fn[i]), g[i]) 
+}
+
+fbcf_restrito <- NULL
+
+for(i in 1:length(Fn)){
+  fbcf_restrito[i] <- ifelse(Fn[i] <= 1, (fbcf[i] * Fn[i]), fbcf[i]) 
+}
+
+e_ex_restrito <- NULL
+
+for(i in 1:length(Fn)){
+  e_ex_restrito[i] <- ifelse(Fn[i] <= 0.6725, (e_ex[i] * Fn[i]), (e_ex[i] * 0.6725)) 
+}
+
+e_rb_restrito <- NULL
+
+for(i in 1:length(Fn)){
+  e_rb_restrito[i] <- ifelse(Fn[i] <= 0.6725, (e_rb[i] * Fn[i]), (e_rb[i] * 0.6725)) 
+}
+
+coef_retiradarenda <- (sum(remuneracoes$valor) - sum(renda_apos_resiliencia$salario_c_resiliencia)) / sum(remuneracoes$valor)
+
+c_restrito = (t(Fn) %*% coef_retiradarenda) * c
+
+# transformando em numerico
+
+g_restrito <- as.numeric(g_restrito)
+
+fbcf_restrito <- as.numeric(fbcf_restrito)
+
+e_ex_restrito <- as.numeric(e_ex_restrito)
+
+e_rb_restrito <- as.numeric(e_rb_restrito)
+
+c_ISLF_restrito <- c_ISLF
+
+df_restrita <- e_ex_restrito + e_rb_restrito + g_restrito + c_ISLF_restrito + c_restrito + fbcf_restrito + estoque %>% 
+  as.numeric()
+
+VBP_covid <-t(df_restrita) %*% L
+
+# Calculando VA Covid -----------------------------------------------------
+
+coef_VA <- VA_restrito$vab_restrito / VBP_restrito
+
+VA_covid <- coef_VA * VBP_covid
+```
+
+```{r message=FALSE, warning=FALSE}
+#impactos setoriais
+
+VA_covid_setorial <- VA_covid %>% 
+  as.data.frame()
+
+names(VA_covid_setorial) <- setores
+
+VA_covid_setorial <- VA_covid_setorial %>%  
+  tidyr::pivot_longer(cols = everything(),
+                      names_to = "setor",
+                      values_to = "VA_covid") #%>% 
+#mutate(setor = substr(setor, 1, 4))
+  
+VAB_setorial <- VAB %>% 
+  tidyr::pivot_longer(cols = everything(),
+                      names_to = "setor",
+                      values_to = "VA") #%>% 
+  #mutate(setor = substr(setor, 1, 4))
+
+VA_covid_setorial <- left_join(VA_covid_setorial, VAB_setorial,
+                               by = "setor") %>% 
+  mutate(variacao = (VA_covid / VA - 1))  %>% 
+  mutate(cor = ifelse(variacao > 0, "cor1", "cor2"),
+         setor_grafico = substr(setor, start = 7, stop = nchar(setor)))
+
+```
+
+### Ajustes do VA para valores atuais
+
+Como a MIP é construída para 2015, é necessário atualizar os resultados para os valores de 2019, último dado de Contas Regionais. A atualização é feita por meio dos índices de preço e volume do Sistema de Contas Regionais.
+
+```{r message=FALSE, warning=FALSE, fig.width=15, fig.height=10}
+
+ajuste_VA <- read.csv2("Valor Adicionado - Espírito Santo.csv") %>% 
+  filter(ANO >= 2016) %>% 
+  select(COD, SETOR, ANO, ÍNDICE.DE.VOLUME, ÍNDICE.DE.PREÇO) %>% 
+  mutate(COD = as.character(COD))
+
+ajuste_VA <- ajuste_VA %>% 
+  tidyr::pivot_wider(names_from = ANO,
+                     values_from = c(ÍNDICE.DE.VOLUME, ÍNDICE.DE.PREÇO))
+
+ajuste_VA_classificacao <- read.csv2("ajusteVA_classificacao.csv", colClasses = "character")
+
+ajuste_VA_classificacao <- left_join(ajuste_VA_classificacao, ajuste_VA, by = c("scr18" = "COD"))
+  
+
+VA_covid_setorial <- VA_covid_setorial %>% 
+  mutate(Cod35 = substr(setor, start = 1, stop = 4))
+
+VA_covid_setorial2019 <- left_join(VA_covid_setorial, ajuste_VA_classificacao, by = "Cod35") %>% 
+  mutate(VA_covid2019 = VA_covid * ÍNDICE.DE.VOLUME_2016 * ÍNDICE.DE.PREÇO_2016 *
+           ÍNDICE.DE.VOLUME_2017 * ÍNDICE.DE.PREÇO_2017 * 
+           ÍNDICE.DE.VOLUME_2018 * ÍNDICE.DE.PREÇO_2018 *
+           ÍNDICE.DE.VOLUME_2019 * ÍNDICE.DE.PREÇO_2019) %>% 
+  mutate(VA_2019 = VA * ÍNDICE.DE.VOLUME_2016 * ÍNDICE.DE.PREÇO_2016 *
+           ÍNDICE.DE.VOLUME_2017 * ÍNDICE.DE.PREÇO_2017 * 
+           ÍNDICE.DE.VOLUME_2018 * ÍNDICE.DE.PREÇO_2018 *
+           ÍNDICE.DE.VOLUME_2019 * ÍNDICE.DE.PREÇO_2019,
+         variacao2019 = (VA_covid2019 / VA_2019 - 1))
+
+library(ggplot2)
+
+c1_setores <- VA_covid_setorial2019
+
+ggplot(VA_covid_setorial2019,
+       aes(x = setor, y = variacao2019, fill = cor, level = setor))+
+  geom_col()+
+  coord_flip()+
+  theme_light()+
+  theme(legend.position = "none",
+        axis.text.x = element_blank())+
+  scale_fill_manual(values = c("cor1" = "#4575b4", "cor2" = "#ff005e"))+
+  scale_x_discrete(labels = VA_covid_setorial$setor_grafico)+
+  geom_text(label = scales::percent(VA_covid_setorial$variacao, accuracy = 0.1, big.mark = ".", decimal.mark = ",", size = 11))+
+  labs(y = "Variação (%)", x = "Setores")
+```
+
+O novo VA da economia passa a ser:
+
+```{r message=FALSE, warning=FALSE}
+
+# novo VA da economia em milhões de R$
+c1_VA <- sum(VA_covid_setorial2019$VA_covid)
+
+c1_VA
+```
+
+O que representa uma redução mensal de:
+
+```{r message=FALSE, warning=FALSE}
+# redução percentual mensal do Valor Adicionado da Economia do ES (valores de 2015)
+c1_mes <- (sum(VA_covid_setorial2019$VA) - sum(VA_covid_setorial2019$VA_covid)) / sum(VA_covid_setorial2019$VA) / 12
+
+scales::percent(c1_mes, accuracy = 0.01, decimal.mark = ",", big.mark = ".")
+```
+
+Considerando os meses de maior queda do ICMS do Estado, o impactado estimado para o meses de abril, maio, junho e julho corresponde a:
+
+```{r message=FALSE, warning=FALSE}
+
+c1_quadri <- c1_mes * 4
+
+scales::percent(c1_quadri, accuracy = 0.01, decimal.mark = ",", big.mark = ".")
+```
+
+# Cenário 2 - política compensatória (auxílio emergencial)
+
+O Cenário 2 contempla a redução dos impactos por meio do aumento do consumo das famílias, fruto do auxílio emergencial. Neste exercício é considerado um incremento de 100% do auxílio emergencial como consumo. O vetor adicional de consumo das famílias é calculado com base no padrão de consumo das famílias com rendimento até 3 salários mínimos, conforme as regras do auxílio emergencial, baseado na POF 2008/2009.
+
+Assim como no Cenário 1, a nova massa de rendimentos (restrita) da economia é calculada com a retirada dos trabalhadores informais e a retirada dos trabalhadores formais, considerando o saldo (admissões - desligamentos) do Novo Caged, para os meses de abril, maio, junho e julho.
+
+```{r message=FALSE, warning=FALSE}
+
+# Salario VA restrito -----------------------------------------------------
+
+ocupacoes_setor[is.na(ocupacoes_setor)] <- 1
+
+renda_retirada_caged <- left_join(remuneracoes, ocupacoes_setor,
+                                  by = c("cod" = "setor")) %>% 
+  mutate(renda_caged = valor * variacao,
+         renda_retirada = valor - renda_caged)
+
+VAB <- VBP - apply(CI_sxs, 2, sum)
+
+renda_restrita <- remuneracoes_infor %>% 
+  select(cod, remu_informais) %>% 
+  left_join(renda_retirada_caged,
+            by = "cod") %>% 
+  mutate_if(is.numeric, tidyr::replace_na, replace = 0) %>% 
+  mutate(renda_restrita = remu_informais + renda_retirada, 
+         renda_restante = valor - renda_restrita) %>% 
+  select(cod, renda_restrita, renda_restante)
+
+
+coef_retirada = sum(renda_restrita$renda_restrita, na.rm = T) / sum(remuneracoes$valor)
+
+renda_apos_resiliencia <- renda_restrita %>% 
+  drop_na() %>% 
+  mutate(renda_apos_resiliencia = renda_restante * (1 - (ofertasetorial_saude_norm$valor * coef_retirada)),
+         salario_c_resiliencia = renda_restrita + (renda_restante - renda_apos_resiliencia))
+```
+
+Do lado da oferta, o Cenário 2 hipotético é similar ao Cenário 1. O impacto é sentido pelos setores, com a retirada dos informais e dos formais segundo os dados do Novo Caged.É calculado um novo vetor de Valor Adicionado, reduzindo da massa salarial, os valores restritos (retirados) da economia, com a demissão de parte dos formais e exlcução de parte dos informais do mercado de trabalho.
+
+```{r message=FALSE, warning=FALSE}
+
+VAB <- VBP - apply(CI_sxs, 2, sum)
+
+names(VAB) <- setores
+
+# calculando o VA restrito
+VA_restrito <- VAB %>% 
+  as.data.frame %>% 
+  tidyr::pivot_longer(names_to = "setor",
+                      values_to = "vab",
+                      cols = everything()) %>% 
+  tidyr::separate(setor,
+                  c("cod", "desc"),
+                  sep = "-") %>% 
+  mutate(vab_restrito = vab - renda_apos_resiliencia$salario_c_resiliencia,
+         percente_red = (vab - vab_restrito) / vab)
+
+```
+
+A partir da redução no VA, é calculado novo VBP, com a restrição de oferta dos trabalhadores excluídos, por meio da matriz de Ghosh, calculada anteriormente. Da razão entre o novo VBP (restrito) e o VBP original obtem-se um fator (Fn) de restrição de emprego (formal e informal) das atividades econômicas. É por meio deste fator que as novas matrizes Z, A e L são calculadas, juntamente com os vetores de demanda final.
+
+A diferença entre os Cenários 1 e 2 aparecem no lado da demanda. Com a incorporação do auxílio emergencial, o vetor de consumo das famílias recebe um acréscimo relativo à renda adicional.
+
+```{r message=FALSE, warning=FALSE}
+
+consumo_rendaES <- read.csv2("Covid_Consumo_Renda.csv", colClasses = c("character", "character",
+                                                                       "numeric", "numeric", "numeric",
+                                                                       "numeric", "numeric", "numeric",
+                                                                       "numeric")) %>% 
+  mutate(ate_3SM = Reduce("+", .[3:6]),
+         part_3SM = ate_3SM/sum(ate_3SM))
+
+auxilio_emerg <- read.csv("aux_emergencial.csv") %>% 
+  summarise(media_ano = mean(.[,3]) *12)
+
+consumo_rendaES_aux <- consumo_rendaES %>% 
+  select(Código.atividade, Descrição.atividade, ate_3SM, part_3SM) %>% 
+  mutate(consumo_aux = part_3SM * auxilio_emerg$media_ano / 1000000)
+```
+
+```{r message=FALSE, warning=FALSE}
+
+VBP_restrito <- t(VA_restrito$vab_restrito) %*% G
+
+Fn <- VBP_restrito / VBP
+
+
+Fn[,set_essenciais] <- 1 #setores essenciais funcionando 100%
+
+#Fn[,23] <- 1
+
+## Calculando nova matriz Z ------------------------------------------------
+
+Z_restrita <- data.frame(matrix(0, nrow = 35, ncol = 35))
+
+for(j in 1:length(Fn)){
+  for(i in 1:length(Fn)){
+    a = CI_sxs
+    Z_restrita[i,j] <- ifelse(Fn[i] <= Fn[j], (a[i,j] * Fn[i]), (a[i,j] * Fn[j])) 
+  }
+}
+
+
+A_restrita <- as.matrix(Z_restrita) %*% diag(1/VBP)
+
+A_restrita <- diag(1/VBP) %*% as.matrix(Z_restrita)
+
+L = solve((diag(1, 35) - A_restrita))
+
+# Redução da demanda final ------------------------------------------------
+
+g_restrito <- NULL
+
+for(i in 1:length(Fn)){
+    g_restrito[i] <- ifelse(Fn[i] <= 1, (g[i] * Fn[i]), g[i]) 
+}
+
+fbcf_restrito <- NULL
+
+for(i in 1:length(Fn)){
+  fbcf_restrito[i] <- ifelse(Fn[i] <= 1, (fbcf[i] * Fn[i]), fbcf[i]) 
+}
+
+e_ex_restrito <- NULL
+
+for(i in 1:length(Fn)){
+  e_ex_restrito[i] <- ifelse(Fn[i] <= 0.6725, (e_ex[i] * Fn[i]), (e_ex[i] * 0.6725)) 
+}
+
+e_rb_restrito <- NULL
+
+for(i in 1:length(Fn)){
+  e_rb_restrito[i] <- ifelse(Fn[i] <= 0.6725, (e_rb[i] * Fn[i]), (e_rb[i] * 0.6725)) 
+}
+
+coef_retiradarenda <- (sum(remuneracoes$valor) - sum(renda_apos_resiliencia$salario_c_resiliencia)) / sum(remuneracoes$valor)
+
+c_restrito = (t(Fn) %*% coef_retiradarenda) * c + consumo_rendaES_aux$consumo_aux
+
+# transformando em numerico
+
+g_restrito <- as.numeric(g_restrito)
+
+fbcf_restrito <- as.numeric(fbcf_restrito)
+
+e_ex_restrito <- as.numeric(e_ex_restrito)
+
+e_rb_restrito <- as.numeric(e_rb_restrito)
+
+c_ISLF_restrito <- c_ISLF
+
+df_restrita <- e_ex_restrito + e_rb_restrito + g_restrito + c_ISLF_restrito + c_restrito + fbcf_restrito + estoque %>% 
+  as.numeric()
+
+VBP_covid <-t(df_restrita) %*% L
+
+# Calculando VA Covid -----------------------------------------------------
+
+coef_VA <- VA_restrito$vab_restrito / VBP_restrito
+
+VA_covid <- coef_VA * VBP_covid
+```
+
+```{r message=FALSE, warning=FALSE}
+#impactos setoriais
+
+VA_covid_setorial <- VA_covid %>% 
+  as.data.frame()
+
+names(VA_covid_setorial) <- setores
+
+VA_covid_setorial <- VA_covid_setorial %>%  
+  tidyr::pivot_longer(cols = everything(),
+                      names_to = "setor",
+                      values_to = "VA_covid") #%>% 
+#mutate(setor = substr(setor, 1, 4))
+  
+VAB_setorial <- VAB %>% 
+  tidyr::pivot_longer(cols = everything(),
+                      names_to = "setor",
+                      values_to = "VA") #%>% 
+  #mutate(setor = substr(setor, 1, 4))
+
+VA_covid_setorial <- left_join(VA_covid_setorial, VAB_setorial,
+                               by = "setor") %>% 
+  mutate(variacao = (VA_covid / VA - 1))  %>% 
+  mutate(cor = ifelse(variacao > 0, "cor1", "cor2"),
+         setor_grafico = substr(setor, start = 7, stop = nchar(setor)))
+
+```
+
+### Ajustes do VA para valores atuais
+
+Como a MIP é construída para 2015, é necessário atualizar os resultados para os valores de 2019, último dado de Contas Regionais. A atualização é feita por meio dos índices de preço e volume do Sistema de Contas Regionais.
+
+```{r message=FALSE, warning=FALSE, fig.width=15, fig.height=10}
+
+ajuste_VA <- read.csv2("Valor Adicionado - Espírito Santo.csv") %>% 
+  filter(ANO >= 2016) %>% 
+  select(COD, SETOR, ANO, ÍNDICE.DE.VOLUME, ÍNDICE.DE.PREÇO) %>% 
+  mutate(COD = as.character(COD))
+
+ajuste_VA <- ajuste_VA %>% 
+  tidyr::pivot_wider(names_from = ANO,
+                     values_from = c(ÍNDICE.DE.VOLUME, ÍNDICE.DE.PREÇO))
+
+ajuste_VA_classificacao <- read.csv2("ajusteVA_classificacao.csv", colClasses = "character")
+
+ajuste_VA_classificacao <- left_join(ajuste_VA_classificacao, ajuste_VA, by = c("scr18" = "COD"))
+  
+
+VA_covid_setorial <- VA_covid_setorial %>% 
+  mutate(Cod35 = substr(setor, start = 1, stop = 4))
+
+VA_covid_setorial2019 <- left_join(VA_covid_setorial, ajuste_VA_classificacao, by = "Cod35") %>% 
+  mutate(VA_covid2019 = VA_covid * ÍNDICE.DE.VOLUME_2016 * ÍNDICE.DE.PREÇO_2016 *
+           ÍNDICE.DE.VOLUME_2017 * ÍNDICE.DE.PREÇO_2017 * 
+           ÍNDICE.DE.VOLUME_2018 * ÍNDICE.DE.PREÇO_2018 *
+           ÍNDICE.DE.VOLUME_2019 * ÍNDICE.DE.PREÇO_2019) %>% 
+  mutate(VA_2019 = VA * ÍNDICE.DE.VOLUME_2016 * ÍNDICE.DE.PREÇO_2016 *
+           ÍNDICE.DE.VOLUME_2017 * ÍNDICE.DE.PREÇO_2017 * 
+           ÍNDICE.DE.VOLUME_2018 * ÍNDICE.DE.PREÇO_2018 *
+           ÍNDICE.DE.VOLUME_2019 * ÍNDICE.DE.PREÇO_2019,
+         variacao2019 = (VA_covid2019 / VA_2019 - 1))
+
+c2_setores <- VA_covid_setorial2019
+
+ggplot(VA_covid_setorial2019,
+       aes(x = setor, y = variacao2019, fill = cor, level = setor))+
+  geom_col()+
+  coord_flip()+
+  theme_light()+
+  theme(legend.position = "none",
+        axis.text.x = element_blank())+
+  scale_fill_manual(values = c("cor1" = "#4575b4", "cor2" = "#ff005e"))+
+  scale_x_discrete(labels = VA_covid_setorial$setor_grafico)+
+  geom_text(label = scales::percent(VA_covid_setorial$variacao, accuracy = 0.1, big.mark = ".", decimal.mark = ",", size = 11))+
+  labs(y = "Variação (%)", x = "Setores")
+```
+
+O novo VA da economia passa a ser:
+
+```{r message=FALSE, warning=FALSE}
+
+# novo VA da economia em milhões de R$
+c2_VA <- sum(VA_covid_setorial2019$VA_covid)
+
+c2_VA
+```
+
+O que representa uma redução mensal de:
+
+```{r message=FALSE, warning=FALSE}
+# redução percentual mensal do Valor Adicionado da Economia do ES (valores de 2015)
+c2_mes <- (sum(VA_covid_setorial2019$VA) - sum(VA_covid_setorial2019$VA_covid)) / sum(VA_covid_setorial2019$VA) / 12
+
+scales::percent(c2_mes, accuracy = 0.01, decimal.mark = ",", big.mark = ".")
+```
+
+Considerando os meses de maior queda do ICMS do Estado, o impactado estimado para o meses de abril, maio, junho e julho corresponde a:
+
+```{r message=FALSE, warning=FALSE}
+
+c2_quadri <- c2_mes * 4
+
+scales::percent(c2_quadri, accuracy = 0.01, decimal.mark = ",", big.mark = ".")
+```
+
+# Cenário 3 - retirada dos informais (isolamento social), sem política compensatória
+
+O Cenário 3 considera a retirada dos trabalhadores informais, poderada pela média das taxas diária do isolamento social entre os períodos (abril a julho). Desta forma, nem todos os trabalhadores informais são retirados da economia e mantém-se o funcionamento de parte da atividade econômica movimentada por estes trabalhadores.
+
+```{r message=FALSE, warning=FALSE}
+
+
+# Salario VA restrito -----------------------------------------------------
+
+lockdown <- read.csv2("isolamento social - inloco_daniel.csv", header = TRUE)
+lockdown <- mean(lockdown$isolamento_es, na.rm = TRUE)
+
+ocupacoes_setor[is.na(ocupacoes_setor)] <- 1
+
+renda_retirada_caged <- left_join(remuneracoes, ocupacoes_setor,
+                                  by = c("cod" = "setor")) %>% 
+  mutate(renda_caged = valor * variacao,
+         renda_retirada = valor - renda_caged)
+
+VAB <- VBP - apply(CI_sxs, 2, sum)
+
+renda_restrita <- remuneracoes_infor %>% 
+  select(cod, remu_informais) %>% 
+  left_join(renda_retirada_caged,
+            by = "cod") %>% 
+  mutate_if(is.numeric, tidyr::replace_na, replace = 0) %>% 
+  mutate(remu_informais = remu_informais * lockdown/100,
+         renda_restrita = remu_informais + renda_retirada, 
+         renda_restante = valor - renda_restrita) %>% 
+  select(cod, renda_restrita, renda_restante)
+
+
+coef_retirada = sum(renda_restrita$renda_restrita, na.rm = T) / sum(remuneracoes$valor)
+
+renda_apos_resiliencia <- renda_restrita %>% 
+  drop_na() %>% 
+  mutate(renda_apos_resiliencia = renda_restante * (1 - (ofertasetorial_saude_norm$valor * coef_retirada)),
+         salario_c_resiliencia = renda_restrita + (renda_restante - renda_apos_resiliencia))
+```
+
+Assim como no Cenário 1, o Cenário 3, hipotético, realiza a simulação dos impactos na ausência das políticas compensatórias de renda, o auxílio emergencial. Neste cenário o impacto é sentido pelos setores de forma completa, sem compensações na demanda final.
+
+É calculado um novo vetor de Valor Adicionado, reduzindo da massa salarial, os valores restritos (retirados) da economia, com a demissão de parte dos formais e exlcução de parte dos informais do mercado de trabalho.
+
+```{r message=FALSE, warning=FALSE}
+
+VAB <- VBP - apply(CI_sxs, 2, sum)
+
+names(VAB) <- setores
+
+# calculando o VA restrito
+VA_restrito <- VAB %>% 
+  as.data.frame %>% 
+  tidyr::pivot_longer(names_to = "setor",
+                      values_to = "vab",
+                      cols = everything()) %>% 
+  tidyr::separate(setor,
+                  c("cod", "desc"),
+                  sep = "-") %>% 
+  mutate(vab_restrito = vab - renda_apos_resiliencia$salario_c_resiliencia,
+         percente_red = (vab - vab_restrito) / vab)
+
+```
+
+A partir da redução no VA, é calculado novo VBP, com a restrição de oferta dos trabalhadores excluídos, por meio da matriz de Ghosh, calculada anteriormente. Da razão entre o novo VBP (restrito) e o VBP original obtem-se um fator (Fn) de restrição de emprego (formal e informal) das atividades econômicas. É por meio deste fator que as novas matrizes Z, A e L são calculadas, juntamente com os vetores de demanda final.
+
+```{r message=FALSE, warning=FALSE}
+
+VBP_restrito <- t(VA_restrito$vab_restrito) %*% G
+
+Fn <- VBP_restrito / VBP
+
+
+Fn[,set_essenciais] <- 1 #setores essenciais funcionando 100%
+
+#Fn[,23] <- 1
+
+## Calculando nova matriz Z ------------------------------------------------
+
+Z_restrita <- data.frame(matrix(0, nrow = 35, ncol = 35))
+
+for(j in 1:length(Fn)){
+  for(i in 1:length(Fn)){
+    a = CI_sxs
+    Z_restrita[i,j] <- ifelse(Fn[i] <= Fn[j], (a[i,j] * Fn[i]), (a[i,j] * Fn[j])) 
+  }
+}
+
+
+A_restrita <- as.matrix(Z_restrita) %*% diag(1/VBP)
+
+A_restrita <- diag(1/VBP) %*% as.matrix(Z_restrita)
+
+L = solve((diag(1, 35) - A_restrita))
+
+# Redução da demanda final ------------------------------------------------
+
+g_restrito <- NULL
+
+for(i in 1:length(Fn)){
+    g_restrito[i] <- ifelse(Fn[i] <= 1, (g[i] * Fn[i]), g[i]) 
+}
+
+fbcf_restrito <- NULL
+
+for(i in 1:length(Fn)){
+  fbcf_restrito[i] <- ifelse(Fn[i] <= 1, (fbcf[i] * Fn[i]), fbcf[i]) 
+}
+
+e_ex_restrito <- NULL
+
+for(i in 1:length(Fn)){
+  e_ex_restrito[i] <- ifelse(Fn[i] <= 0.6725, (e_ex[i] * Fn[i]), (e_ex[i] * 0.6725)) 
+}
+
+e_rb_restrito <- NULL
+
+for(i in 1:length(Fn)){
+  e_rb_restrito[i] <- ifelse(Fn[i] <= 0.6725, (e_rb[i] * Fn[i]), (e_rb[i] * 0.6725)) 
+}
+
+coef_retiradarenda <- (sum(remuneracoes$valor) - sum(renda_apos_resiliencia$salario_c_resiliencia)) / sum(remuneracoes$valor)
+
+c_restrito = (t(Fn) %*% coef_retiradarenda) * c
+
+# transformando em numerico
+
+g_restrito <- as.numeric(g_restrito)
+
+fbcf_restrito <- as.numeric(fbcf_restrito)
+
+e_ex_restrito <- as.numeric(e_ex_restrito)
+
+e_rb_restrito <- as.numeric(e_rb_restrito)
+
+c_ISLF_restrito <- c_ISLF
+
+df_restrita <- e_ex_restrito + e_rb_restrito + g_restrito + c_ISLF_restrito + c_restrito + fbcf_restrito + estoque %>% 
+  as.numeric()
+
+VBP_covid <-t(df_restrita) %*% L
+
+# Calculando VA Covid -----------------------------------------------------
+
+coef_VA <- VA_restrito$vab_restrito / VBP_restrito
+
+VA_covid <- coef_VA * VBP_covid
+```
+
+```{r message=FALSE, warning=FALSE}
+#impactos setoriais
+
+VA_covid_setorial <- VA_covid %>% 
+  as.data.frame()
+
+names(VA_covid_setorial) <- setores
+
+VA_covid_setorial <- VA_covid_setorial %>%  
+  tidyr::pivot_longer(cols = everything(),
+                      names_to = "setor",
+                      values_to = "VA_covid") #%>% 
+#mutate(setor = substr(setor, 1, 4))
+  
+VAB_setorial <- VAB %>% 
+  tidyr::pivot_longer(cols = everything(),
+                      names_to = "setor",
+                      values_to = "VA") #%>% 
+  #mutate(setor = substr(setor, 1, 4))
+
+VA_covid_setorial <- left_join(VA_covid_setorial, VAB_setorial,
+                               by = "setor") %>% 
+  mutate(variacao = (VA_covid / VA - 1))  %>% 
+  mutate(cor = ifelse(variacao > 0, "cor1", "cor2"),
+         setor_grafico = substr(setor, start = 7, stop = nchar(setor)))
+
+```
+
+### Ajustes do VA para valores atuais
+
+Como a MIP é construída para 2015, é necessário atualizar os resultados para os valores de 2019, último dado de Contas Regionais. A atualização é feita por meio dos índices de preço e volume do Sistema de Contas Regionais.
+
+```{r message=FALSE, warning=FALSE, fig.width=15, fig.height=10}
+
+ajuste_VA <- read.csv2("Valor Adicionado - Espírito Santo.csv") %>% 
+  filter(ANO >= 2016) %>% 
+  select(COD, SETOR, ANO, ÍNDICE.DE.VOLUME, ÍNDICE.DE.PREÇO) %>% 
+  mutate(COD = as.character(COD))
+
+ajuste_VA <- ajuste_VA %>% 
+  tidyr::pivot_wider(names_from = ANO,
+                     values_from = c(ÍNDICE.DE.VOLUME, ÍNDICE.DE.PREÇO))
+
+ajuste_VA_classificacao <- read.csv2("ajusteVA_classificacao.csv", colClasses = "character")
+
+ajuste_VA_classificacao <- left_join(ajuste_VA_classificacao, ajuste_VA, by = c("scr18" = "COD"))
+  
+
+VA_covid_setorial <- VA_covid_setorial %>% 
+  mutate(Cod35 = substr(setor, start = 1, stop = 4))
+
+VA_covid_setorial2019 <- left_join(VA_covid_setorial, ajuste_VA_classificacao, by = "Cod35") %>% 
+  mutate(VA_covid2019 = VA_covid * ÍNDICE.DE.VOLUME_2016 * ÍNDICE.DE.PREÇO_2016 *
+           ÍNDICE.DE.VOLUME_2017 * ÍNDICE.DE.PREÇO_2017 * 
+           ÍNDICE.DE.VOLUME_2018 * ÍNDICE.DE.PREÇO_2018 *
+           ÍNDICE.DE.VOLUME_2019 * ÍNDICE.DE.PREÇO_2019) %>% 
+  mutate(VA_2019 = VA * ÍNDICE.DE.VOLUME_2016 * ÍNDICE.DE.PREÇO_2016 *
+           ÍNDICE.DE.VOLUME_2017 * ÍNDICE.DE.PREÇO_2017 * 
+           ÍNDICE.DE.VOLUME_2018 * ÍNDICE.DE.PREÇO_2018 *
+           ÍNDICE.DE.VOLUME_2019 * ÍNDICE.DE.PREÇO_2019,
+         variacao2019 = (VA_covid2019 / VA_2019 - 1))
+
+
+ggplot(VA_covid_setorial2019,
+       aes(x = setor, y = variacao2019, fill = cor, level = setor))+
+  geom_col()+
+  coord_flip()+
+  theme_light()+
+  theme(legend.position = "none",
+        axis.text.x = element_blank())+
+  scale_fill_manual(values = c("cor1" = "#4575b4", "cor2" = "#ff005e"))+
+  scale_x_discrete(labels = VA_covid_setorial$setor_grafico)+
+  geom_text(label = scales::percent(VA_covid_setorial$variacao, accuracy = 0.1, big.mark = ".", decimal.mark = ",", size = 11))+
+  labs(y = "Variação (%)", x = "Setores")
+```
+
+O novo VA da economia passa a ser:
+
+```{r message=FALSE, warning=FALSE}
+
+# novo VA da economia em milhões de R$
+c3_VA <- sum(VA_covid_setorial2019$VA_covid)
+
+c3_VA
+```
+
+O que representa uma redução mensal de:
+
+```{r message=FALSE, warning=FALSE}
+# redução percentual mensal do Valor Adicionado da Economia do ES (valores de 2015)
+c3_mes <- (sum(VA_covid_setorial2019$VA) - sum(VA_covid_setorial2019$VA_covid)) / sum(VA_covid_setorial2019$VA) / 12
+
+scales::percent(c3_mes, accuracy = 0.01, decimal.mark = ",", big.mark = ".")
+```
+
+Considerando os meses de maior queda do ICMS do Estado, o impactado estimado para o meses de abril, maio, junho e julho corresponde a:
+
+```{r message=FALSE, warning=FALSE}
+
+c3_quadri <- c3_mes * 4
+
+scales::percent(c3_quadri, accuracy = 0.01, decimal.mark = ",", big.mark = ".")
+```
+
+# Cenário 4 - retirada dos informais (isolamento social), com política compensatória
+
+O Cenário 4 considera a retirada dos trabalhadores informais, poderada pela média das taxas diária do isolamento social entre os períodos (abril a julho), compensada pelo incremento de demanda ocasioanado pelo pagamento do auxílio emergencial. Desta forma, nem todos os trabalhadores informais são retirados da economia, mantém-se o funcionamento de parte da atividade econômica movimentada por estes trabalhadores e uma parcela da renda restrita é compensada pela pagamento do auxílio emergencial, que retorna para a economia sob a forma de consumo das famílias.
+
+```{r message=FALSE, warning=FALSE}
+
+
+# Salario VA restrito -----------------------------------------------------
+
+lockdown <- read.csv2("isolamento social - inloco_daniel.csv", header = TRUE)
+lockdown <- mean(lockdown$isolamento_es, na.rm = TRUE)
+
+ocupacoes_setor[is.na(ocupacoes_setor)] <- 1
+
+renda_retirada_caged <- left_join(remuneracoes, ocupacoes_setor,
+                                  by = c("cod" = "setor")) %>% 
+  mutate(renda_caged = valor * variacao,
+         renda_retirada = valor - renda_caged)
+
+VAB <- VBP - apply(CI_sxs, 2, sum)
+
+renda_restrita <- remuneracoes_infor %>% 
+  select(cod, remu_informais) %>% 
+  left_join(renda_retirada_caged,
+            by = "cod") %>% 
+  mutate_if(is.numeric, tidyr::replace_na, replace = 0) %>% 
+  mutate(remu_informais = remu_informais * lockdown/100,
+         renda_restrita = remu_informais + renda_retirada, 
+         renda_restante = valor - renda_restrita) %>% 
+  select(cod, renda_restrita, renda_restante)
+
+
+coef_retirada = sum(renda_restrita$renda_restrita, na.rm = T) / sum(remuneracoes$valor)
+
+renda_apos_resiliencia <- renda_restrita %>% 
+  drop_na() %>% 
+  mutate(renda_apos_resiliencia = renda_restante * (1 - (ofertasetorial_saude_norm$valor * coef_retirada)),
+         salario_c_resiliencia = renda_restrita + (renda_restante - renda_apos_resiliencia))
+```
+
+Do lado da oferta, o Cenário 2 hipotético é similar ao Cenário 1. O impacto é sentido pelos setores, com a retirada dos informais e dos formais segundo os dados do Novo Caged.É calculado um novo vetor de Valor Adicionado, reduzindo da massa salarial, os valores restritos (retirados) da economia, com a demissão de parte dos formais e exlcução de parte dos informais do mercado de trabalho.
+
+```{r message=FALSE, warning=FALSE}
+
+VAB <- VBP - apply(CI_sxs, 2, sum)
+
+names(VAB) <- setores
+
+# calculando o VA restrito
+VA_restrito <- VAB %>% 
+  as.data.frame %>% 
+  tidyr::pivot_longer(names_to = "setor",
+                      values_to = "vab",
+                      cols = everything()) %>% 
+  tidyr::separate(setor,
+                  c("cod", "desc"),
+                  sep = "-") %>% 
+  mutate(vab_restrito = vab - renda_apos_resiliencia$salario_c_resiliencia,
+         percente_red = (vab - vab_restrito) / vab)
+
+```
+
+A partir da redução no VA, é calculado novo VBP, com a restrição de oferta dos trabalhadores excluídos, por meio da matriz de Ghosh, calculada anteriormente. Da razão entre o novo VBP (restrito) e o VBP original obtem-se um fator (Fn) de restrição de emprego (formal e informal) das atividades econômicas. É por meio deste fator que as novas matrizes Z, A e L são calculadas, juntamente com os vetores de demanda final.
+
+A diferença entre os Cenários 1 e 2 aparecem no lado da demanda. Com a incorporação do auxílio emergencial, o vetor de consumo das famílias recebe um acréscimo relativo à renda adicional.
+
+```{r message=FALSE, warning=FALSE}
+
+consumo_rendaES <- read.csv2("Covid_Consumo_Renda.csv", colClasses = c("character", "character","numeric", "numeric", "numeric","numeric", "numeric", "numeric","numeric", "numeric")) %>% 
+  mutate(ate_3SM = Reduce("+", .[3:6]),
+         part_3SM = ate_3SM/sum(ate_3SM))
+
+auxilio_emerg <- read.csv("aux_emergencial.csv") %>% 
+  summarise(media_ano = mean(.[,3]) * 12)
+
+consumo_rendaES_aux <- consumo_rendaES %>% 
+  select(Código.atividade, Descrição.atividade, ate_3SM, part_3SM) %>% 
+  mutate(consumo_aux = part_3SM * auxilio_emerg$media_ano / 1000000)
+```
+
+```{r message=FALSE, warning=FALSE}
+
+VBP_restrito <- t(VA_restrito$vab_restrito) %*% G
+
+Fn <- VBP_restrito / VBP
+
+
+Fn[,set_essenciais] <- 1 #setores essenciais funcionando 100%
+
+#Fn[,23] <- 1
+
+## Calculando nova matriz Z ------------------------------------------------
+
+Z_restrita <- data.frame(matrix(0, nrow = 35, ncol = 35))
+
+for(j in 1:length(Fn)){
+  for(i in 1:length(Fn)){
+    a = CI_sxs
+    Z_restrita[i,j] <- ifelse(Fn[i] <= Fn[j], (a[i,j] * Fn[i]), (a[i,j] * Fn[j])) 
+  }
+}
+
+
+A_restrita <- as.matrix(Z_restrita) %*% diag(1/VBP)
+
+A_restrita <- diag(1/VBP) %*% as.matrix(Z_restrita)
+
+L = solve((diag(1, 35) - A_restrita))
+
+# Redução da demanda final ------------------------------------------------
+
+g_restrito <- NULL
+
+for(i in 1:length(Fn)){
+    g_restrito[i] <- ifelse(Fn[i] <= 1, (g[i] * Fn[i]), g[i]) 
+}
+
+fbcf_restrito <- NULL
+
+for(i in 1:length(Fn)){
+  fbcf_restrito[i] <- ifelse(Fn[i] <= 1, (fbcf[i] * Fn[i]), fbcf[i]) 
+}
+
+e_ex_restrito <- NULL
+
+for(i in 1:length(Fn)){
+  e_ex_restrito[i] <- ifelse(Fn[i] <= 0.6725, (e_ex[i] * Fn[i]), (e_ex[i] * 0.6725)) 
+}
+
+e_rb_restrito <- NULL
+
+for(i in 1:length(Fn)){
+  e_rb_restrito[i] <- ifelse(Fn[i] <= 0.6725, (e_rb[i] * Fn[i]), (e_rb[i] * 0.6725)) 
+}
+
+coef_retiradarenda <- (sum(remuneracoes$valor) - sum(renda_apos_resiliencia$salario_c_resiliencia)) / sum(remuneracoes$valor)
+
+c_restrito = (t(Fn) %*% coef_retiradarenda) * c + consumo_rendaES_aux$consumo_aux
+
+# transformando em numerico
+
+g_restrito <- as.numeric(g_restrito)
+
+fbcf_restrito <- as.numeric(fbcf_restrito)
+
+e_ex_restrito <- as.numeric(e_ex_restrito)
+
+e_rb_restrito <- as.numeric(e_rb_restrito)
+
+c_ISLF_restrito <- c_ISLF
+
+df_restrita <- e_ex_restrito + e_rb_restrito + g_restrito + c_ISLF_restrito + c_restrito + fbcf_restrito + estoque %>% 
+  as.numeric()
+
+VBP_covid <-t(df_restrita) %*% L
+
+# Calculando VA Covid -----------------------------------------------------
+
+coef_VA <- VA_restrito$vab_restrito / VBP_restrito
+
+VA_covid <- coef_VA * VBP_covid
+```
+
+```{r message=FALSE, warning=FALSE}
+#impactos setoriais
+
+VA_covid_setorial <- VA_covid %>% 
+  as.data.frame()
+
+names(VA_covid_setorial) <- setores
+
+VA_covid_setorial <- VA_covid_setorial %>%  
+  tidyr::pivot_longer(cols = everything(),
+                      names_to = "setor",
+                      values_to = "VA_covid") #%>% 
+#mutate(setor = substr(setor, 1, 4))
+  
+VAB_setorial <- VAB %>% 
+  tidyr::pivot_longer(cols = everything(),
+                      names_to = "setor",
+                      values_to = "VA") #%>% 
+  #mutate(setor = substr(setor, 1, 4))
+
+VA_covid_setorial <- left_join(VA_covid_setorial, VAB_setorial,
+                               by = "setor") %>% 
+  mutate(variacao = (VA_covid / VA - 1))  %>% 
+  mutate(cor = ifelse(variacao > 0, "cor1", "cor2"),
+         setor_grafico = substr(setor, start = 7, stop = nchar(setor)))
+
+```
+
+### Ajustes do VA para valores atuais
+
+Como a MIP é construída para 2015, é necessário atualizar os resultados para os valores de 2019, último dado de Contas Regionais. A atualização é feita por meio dos índices de preço e volume do Sistema de Contas Regionais.
+
+```{r message=FALSE, warning=FALSE, fig.width=15, fig.height=10}
+
+ajuste_VA <- read.csv2("Valor Adicionado - Espírito Santo.csv") %>% 
+  filter(ANO >= 2016) %>% 
+  select(COD, SETOR, ANO, ÍNDICE.DE.VOLUME, ÍNDICE.DE.PREÇO) %>% 
+  mutate(COD = as.character(COD))
+
+ajuste_VA <- ajuste_VA %>% 
+  tidyr::pivot_wider(names_from = ANO,
+                     values_from = c(ÍNDICE.DE.VOLUME, ÍNDICE.DE.PREÇO))
+
+ajuste_VA_classificacao <- read.csv2("ajusteVA_classificacao.csv", colClasses = "character")
+
+ajuste_VA_classificacao <- left_join(ajuste_VA_classificacao, ajuste_VA, by = c("scr18" = "COD"))
+  
+
+VA_covid_setorial <- VA_covid_setorial %>% 
+  mutate(Cod35 = substr(setor, start = 1, stop = 4))
+
+VA_covid_setorial2019 <- left_join(VA_covid_setorial, ajuste_VA_classificacao, by = "Cod35") %>% 
+  mutate(VA_covid2019 = VA_covid * ÍNDICE.DE.VOLUME_2016 * ÍNDICE.DE.PREÇO_2016 *
+           ÍNDICE.DE.VOLUME_2017 * ÍNDICE.DE.PREÇO_2017 * 
+           ÍNDICE.DE.VOLUME_2018 * ÍNDICE.DE.PREÇO_2018 *
+           ÍNDICE.DE.VOLUME_2019 * ÍNDICE.DE.PREÇO_2019) %>% 
+  mutate(VA_2019 = VA * ÍNDICE.DE.VOLUME_2016 * ÍNDICE.DE.PREÇO_2016 *
+           ÍNDICE.DE.VOLUME_2017 * ÍNDICE.DE.PREÇO_2017 * 
+           ÍNDICE.DE.VOLUME_2018 * ÍNDICE.DE.PREÇO_2018 *
+           ÍNDICE.DE.VOLUME_2019 * ÍNDICE.DE.PREÇO_2019,
+         variacao2019 = (VA_covid2019 / VA_2019 - 1))
+
+ggplot(VA_covid_setorial2019,
+       aes(x = setor, y = variacao2019, fill = cor, level = setor))+
+  geom_col()+
+  coord_flip()+
+  theme_light()+
+  theme(legend.position = "none",
+        axis.text.x = element_blank())+
+  scale_fill_manual(values = c("cor1" = "#4575b4", "cor2" = "#ff005e"))+
+  scale_x_discrete(labels = VA_covid_setorial$setor_grafico)+
+  geom_text(label = scales::percent(VA_covid_setorial$variacao, accuracy = 0.1, big.mark = ".", decimal.mark = ",", size = 11))+
+  labs(y = "Variação (%)", x = "Setores")
+
+```
+
+O novo VA da economia passa a ser:
+
+```{r message=FALSE, warning=FALSE}
+
+# novo VA da economia em milhões de R$
+c4_VA <- sum(VA_covid_setorial2019$VA_covid)
+
+c4_VA
+```
+
+O que representa uma redução mensal de:
+
+```{r message=FALSE, warning=FALSE}
+# redução percentual mensal do Valor Adicionado da Economia do ES (valores de 2015)
+c4_mes <- (sum(VA_covid_setorial2019$VA) - sum(VA_covid_setorial2019$VA_covid)) / sum(VA_covid_setorial2019$VA) / 12
+
+scales::percent(c4_mes, accuracy = 0.01, decimal.mark = ",", big.mark = ".")
+```
+
+Considerando os meses de maior queda do ICMS do Estado, o impactado estimado para o meses de abril, maio, junho e julho corresponde a:
+
+```{r message=FALSE, warning=FALSE}
+
+c4_quadri <- c4_mes * 4
+
+scales::percent(c4_quadri, accuracy = 0.01, decimal.mark = ",", big.mark = ".")
+```
+
+# Resultados
+
+```{r message=FALSE, warning=FALSE}
+library(kableExtra)
+library(knitr)
+
+
+resultados <- data.frame(
+  Cenários = c("C1", "C2", "C3", "C4"),
+  `Impacto mensal` = c(c1_mes, c2_mes, c3_mes, c4_mes),
+  `Impacto quadrimensal` = c(c1_quadri, c2_quadri, c3_quadri, c4_quadri))
+
+resultados$Impacto.mensal <- scales::percent(resultados$Impacto.mensal, 
+                                             accuracy = 0.01, 
+                                             decimal.mark = ",", 
+                                             big.mark = ".")
+
+resultados$Impacto.quadrimensal <- scales::percent(resultados$Impacto.quadrimensal, 
+                                             accuracy = 0.01, 
+                                             decimal.mark = ",", 
+                                             big.mark = ".")
+
+resultados %>% 
+  kbl() %>% 
+  kable_styling()
+
+```
+
